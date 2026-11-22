@@ -1,0 +1,5 @@
+# Données d'exécution : ne pas versionner
+shared/
+relay.log
+__pycache__/
+*.pyc
