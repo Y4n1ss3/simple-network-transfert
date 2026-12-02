@@ -12,7 +12,7 @@ Variables d'environnement :
     HTTPS=0              HTTP simple au lieu de HTTPS (par défaut : HTTPS, certificat auto-signé généré dans ./cert)
 
 Sur le port 443 (HTTPS) ou 80 (HTTP), le port n'apparaît pas dans l'URL. En HTTPS sur le port 443, un second
-serveur sur le port 80 redirige vers HTTPS (pour que "relais.local" tapé seul fonctionne).
+serveur sur le port 80 redirige vers HTTPS (pour que "transfert.local" tapé seul fonctionne).
 
 Interface HTTP (si un jeton est défini, tout sauf "/" l'exige : en-tête X-Token ou paramètre ?t=) :
     GET  /                 page web (HTML/CSS/JS intégrés dans PAGE)
@@ -362,7 +362,7 @@ def start_redirect(port=80):
 
 
 class DualStackServer(ThreadingHTTPServer):
-    """Écoute en IPv4 ET IPv6 sur le même port (relais.local se résout souvent en IPv6 en premier)."""
+    """Écoute en IPv4 ET IPv6 sur le même port (transfert.local se résout souvent en IPv6 en premier)."""
     address_family = socket.AF_INET6
 
     def server_bind(self):

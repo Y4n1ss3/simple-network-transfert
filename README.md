@@ -3,7 +3,7 @@
 Petit serveur de dépôt de fichiers pour un réseau local, utilisable depuis n'importe quel navigateur.
 Sans installation ni dépendance : **Python 3 (bibliothèque standard)** côté serveur, un navigateur côté client.
 
-Pensé pour un Raspberry Pi qui sert de point d'échange entre plusieurs appareils, y compris un PC d'entreprise qui ne peut utiliser que certains ports sortants. Le serveur utilise **HTTPS sur le port 443** par défaut, donc l'adresse n'a pas de port : `https://relais.local`.
+Pensé pour un Raspberry Pi qui sert de point d'échange entre plusieurs appareils, y compris un PC d'entreprise qui ne peut utiliser que certains ports sortants. Le serveur utilise **HTTPS sur le port 443** par défaut, donc l'adresse n'a pas de port : `https://transfert.local`.
 
 ## Contenu du dossier
 
@@ -27,17 +27,17 @@ Sur le Raspberry Pi, depuis le dossier du projet :
 Le script affiche l'adresse à ouvrir :
 
 ```
-https://relais.local/
+https://transfert.local/
 ```
 
-Ouvrez-la dans le navigateur de chaque appareil. Le port 443 étant celui d'HTTPS par défaut, il n'apparaît pas dans l'adresse. Un second serveur sur le port 80 redirige `http://relais.local` vers HTTPS, donc taper simplement `relais.local` fonctionne aussi.
+Ouvrez-la dans le navigateur de chaque appareil. Le port 443 étant celui d'HTTPS par défaut, il n'apparaît pas dans l'adresse. Un second serveur sur le port 80 redirige `http://transfert.local` vers HTTPS, donc taper simplement `transfert.local` fonctionne aussi.
 
 **Premier accès : avertissement du navigateur.** Le certificat est auto-signé (généré par le serveur, aucune autorité ne l'a signé), donc le navigateur affiche « Connexion non sécurisée ». C'est attendu : cliquez sur « Avancé » puis « Accepter le risque et continuer » (Firefox) ou « Continuer vers le site » (Chrome/Edge). Le trafic est bien chiffré ; l'avertissement signifie seulement que le navigateur ne peut pas vérifier l'identité du serveur.
 
-Raccourci facultatif pour taper `relais` / `relais stop` de partout :
+Raccourci facultatif pour taper `transfert` / `transfert stop` de partout :
 
 ```bash
-echo "alias relais='$HOME/Documents/Travail/uploadPeer/lancer.sh'" >> ~/.bashrc && source ~/.bashrc
+echo "alias transfert='$HOME/Documents/Travail/uploadPeer/lancer.sh'" >> ~/.bashrc && source ~/.bashrc
 ```
 
 ## Utilisation de la page
@@ -54,22 +54,22 @@ echo "alias relais='$HOME/Documents/Travail/uploadPeer/lancer.sh'" >> ~/.bashrc 
 
 Les fichiers sont stockés sur le Pi dans `shared/`, avec les droits de votre utilisateur : vous pouvez les lire, déplacer ou supprimer directement depuis le Pi, sans `sudo`.
 
-## Accès par un nom (ex. `relais.local`)
+## Accès par un nom (ex. `transfert.local`)
 
 L'adresse IP du Pi peut changer d'un réseau à l'autre. Raspberry Pi OS publie déjà son nom d'hôte sur le réseau local (mDNS, service `avahi-daemon`) : le Pi est donc joignable en `<nom d'hôte>.local`, sans rien installer. Il suffit de lui donner le nom voulu :
 
 ```bash
-sudo raspi-config nonint do_hostname relais     # change le nom d'hôte (et /etc/hosts)
+sudo raspi-config nonint do_hostname transfert  # change le nom d'hôte (et /etc/hosts)
 sudo systemctl restart avahi-daemon             # republie le nom sur le réseau
 ```
 
-Le relais est alors accessible sur `https://relais.local/` (ajoutez `?t=…` si un jeton est défini).
+Le relais est alors accessible sur `https://transfert.local/` (ajoutez `?t=…` si un jeton est défini).
 
-- Le serveur écoute en **IPv4 et IPv6** : un nom `.local` se résout souvent en IPv6 en premier (c'est le cas sous Windows, où `ping relais.local` renvoie une adresse IPv6). Au démarrage, `lancer.sh` affiche à la fois l'URL par IP et l'URL par nom.
-- Le nom d'hôte du Pi change aussi pour SSH et le reste du système (`ssh raspberry@relais.local`).
-- Sous Windows, la résolution `.local` est intégrée (Windows 10 et suivants) ; testez avec `ping relais.local`. Si le nom ne se résout pas (mDNS bloqué par un pare-feu ou le routeur), utilisez l'IP.
-- Certains navigateurs transforment `relais.local` en recherche : tapez l'adresse complète avec `https://`.
-- Le certificat est généré pour `relais.local`, le nom d'hôte, `localhost` et l'IP du Pi au moment de la génération ; il est **régénéré automatiquement** si le nom d'hôte ou l'IP changent (le navigateur redemandera alors d'accepter l'exception).
+- Le serveur écoute en **IPv4 et IPv6** : un nom `.local` se résout souvent en IPv6 en premier (c'est le cas sous Windows, où `ping transfert.local` renvoie une adresse IPv6). Au démarrage, `lancer.sh` affiche à la fois l'URL par IP et l'URL par nom.
+- Le nom d'hôte du Pi change aussi pour SSH et le reste du système (`ssh raspberry@transfert.local`).
+- Sous Windows, la résolution `.local` est intégrée (Windows 10 et suivants) ; testez avec `ping transfert.local`. Si le nom ne se résout pas (mDNS bloqué par un pare-feu ou le routeur), utilisez l'IP.
+- Certains navigateurs transforment `transfert.local` en recherche : tapez l'adresse complète avec `https://`.
+- Le certificat est généré pour `transfert.local`, le nom d'hôte, `localhost` et l'IP du Pi au moment de la génération ; il est **régénéré automatiquement** si le nom d'hôte ou l'IP changent (le navigateur redemandera alors d'accepter l'exception).
 
 ## Fonctionnement technique
 
@@ -90,9 +90,9 @@ La page construit l'arborescence côté navigateur à partir de la liste à plat
 
 | Option | Exemple | Effet |
 |---|---|---|
-| Port | `PORT=8443 ./lancer.sh` | Autre port (par défaut **443**). Les ports < 1024 demandent `sudo` (géré par le script). L'adresse contient alors le port (`https://relais.local:8443/`). |
-| Jeton | `RELAY_TOKEN=monjeton ./lancer.sh` | **Par défaut, aucun jeton.** Cette option exige un jeton : l'adresse devient `https://relais.local/?t=monjeton`. |
-| HTTP simple | `PORT=80 HTTPS=0 ./lancer.sh` | Désactive HTTPS (pas de certificat, pas d'avertissement, mais trafic en clair). Adresse : `http://relais.local/`. |
+| Port | `PORT=8443 ./lancer.sh` | Autre port (par défaut **443**). Les ports < 1024 demandent `sudo` (géré par le script). L'adresse contient alors le port (`https://transfert.local:8443/`). |
+| Jeton | `RELAY_TOKEN=monjeton ./lancer.sh` | **Par défaut, aucun jeton.** Cette option exige un jeton : l'adresse devient `https://transfert.local/?t=monjeton`. |
+| HTTP simple | `PORT=80 HTTPS=0 ./lancer.sh` | Désactive HTTPS (pas de certificat, pas d'avertissement, mais trafic en clair). Adresse : `http://transfert.local/`. |
 | Lancement manuel | `python3 relay.py 8443 /chemin/dossier` | Port et dossier de stockage au choix, sans `lancer.sh`. |
 
 > Le port 443 a été choisi parce qu'il est autorisé en sortie sur le PC d'entreprise concerné ; le port 80 (redirection) l'est aussi. Sur un autre réseau, n'importe quel port libre convient.
@@ -101,7 +101,7 @@ La page construit l'arborescence côté navigateur à partir de la liste à plat
 
 ## Sécurité
 
-- **Par défaut, aucun jeton** : n'importe quel appareil qui atteint le Pi (invités, objets connectés, PC infecté) peut lire, envoyer et supprimer des fichiers, et une page web malveillante ouverte dans un navigateur du réseau peut envoyer des requêtes au relais. Un nom prévisible comme `relais.local` facilite ces tentatives. Réservez ce mode à un réseau de confiance ; sur un Wi-Fi partagé, lancez avec `RELAY_TOKEN=...` (protection légère : seul celui qui connaît l'adresse complète peut agir).
+- **Par défaut, aucun jeton** : n'importe quel appareil qui atteint le Pi (invités, objets connectés, PC infecté) peut lire, envoyer et supprimer des fichiers, et une page web malveillante ouverte dans un navigateur du réseau peut envoyer des requêtes au relais. Un nom prévisible comme `transfert.local` facilite ces tentatives. Réservez ce mode à un réseau de confiance ; sur un Wi-Fi partagé, lancez avec `RELAY_TOKEN=...` (protection légère : seul celui qui connaît l'adresse complète peut agir).
 - Le trafic est **chiffré en HTTPS**, mais avec un certificat auto-signé : le chiffrement protège contre l'écoute du réseau, pas contre un appareil qui se ferait passer pour le relais (acceptez l'avertissement seulement sur votre propre réseau). Avec `HTTPS=0`, le trafic est en clair.
 - La clé privée du certificat est dans `cert/key.pem` (droits 600, non versionnée) : ne la partagez pas.
 - Les noms de fichiers sont filtrés : `..`, les chemins absolus et les noms cachés (commençant par `.`) sont refusés ; rien ne peut être écrit ou supprimé hors de `shared/`.
