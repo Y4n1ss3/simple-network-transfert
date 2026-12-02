@@ -3,15 +3,16 @@
 Petit serveur de dépôt de fichiers pour un réseau local, utilisable depuis n'importe quel navigateur.
 Sans installation ni dépendance : **Python 3 (bibliothèque standard)** côté serveur, un navigateur côté client.
 
-Pensé pour un Raspberry Pi qui sert de point d'échange entre plusieurs appareils, y compris un PC d'entreprise qui ne peut utiliser que certains ports sortants (le port **443** par défaut).
+Pensé pour un Raspberry Pi qui sert de point d'échange entre plusieurs appareils, y compris un PC d'entreprise qui ne peut utiliser que certains ports sortants. Le serveur utilise **HTTPS sur le port 443** par défaut, donc l'adresse n'a pas de port : `https://relais.local`.
 
 ## Contenu du dossier
 
 | Fichier | Rôle |
 |---|---|
-| `relay.py` | Serveur HTTP + page web intégrée. |
+| `relay.py` | Serveur HTTPS + page web intégrée. |
 | `lancer.sh` | Démarre / arrête le serveur en arrière-plan. |
 | `shared/` | Dossier où sont stockés les fichiers reçus. |
+| `cert/` | Certificat auto-signé et clé privée, générés au premier lancement (non versionnés). |
 | `relay.log` | Journal du serveur (créé par `lancer.sh`). |
 
 ## Démarrer et arrêter
@@ -23,13 +24,15 @@ Sur le Raspberry Pi, depuis le dossier du projet :
 ./lancer.sh stop     # arrête
 ```
 
-Le script affiche une adresse du type :
+Le script affiche l'adresse à ouvrir :
 
 ```
-http://192.168.1.6:443/?t=AbCdEf123456
+https://relais.local/
 ```
 
-Ouvrez **cette adresse complète** (le jeton `?t=…` en fait partie) dans le navigateur de chaque appareil, en gardant `http://` (pas `https://`).
+Ouvrez-la dans le navigateur de chaque appareil. Le port 443 étant celui d'HTTPS par défaut, il n'apparaît pas dans l'adresse. Un second serveur sur le port 80 redirige `http://relais.local` vers HTTPS, donc taper simplement `relais.local` fonctionne aussi.
+
+**Premier accès : avertissement du navigateur.** Le certificat est auto-signé (généré par le serveur, aucune autorité ne l'a signé), donc le navigateur affiche « Connexion non sécurisée ». C'est attendu : cliquez sur « Avancé » puis « Accepter le risque et continuer » (Firefox) ou « Continuer vers le site » (Chrome/Edge). Le trafic est bien chiffré ; l'avertissement signifie seulement que le navigateur ne peut pas vérifier l'identité du serveur.
 
 Raccourci facultatif pour taper `relais` / `relais stop` de partout :
 
@@ -51,9 +54,26 @@ echo "alias relais='$HOME/Documents/Travail/uploadPeer/lancer.sh'" >> ~/.bashrc 
 
 Les fichiers sont stockés sur le Pi dans `shared/`, avec les droits de votre utilisateur : vous pouvez les lire, déplacer ou supprimer directement depuis le Pi, sans `sudo`.
 
+## Accès par un nom (ex. `relais.local`)
+
+L'adresse IP du Pi peut changer d'un réseau à l'autre. Raspberry Pi OS publie déjà son nom d'hôte sur le réseau local (mDNS, service `avahi-daemon`) : le Pi est donc joignable en `<nom d'hôte>.local`, sans rien installer. Il suffit de lui donner le nom voulu :
+
+```bash
+sudo raspi-config nonint do_hostname relais     # change le nom d'hôte (et /etc/hosts)
+sudo systemctl restart avahi-daemon             # republie le nom sur le réseau
+```
+
+Le relais est alors accessible sur `https://relais.local/` (ajoutez `?t=…` si un jeton est défini).
+
+- Le serveur écoute en **IPv4 et IPv6** : un nom `.local` se résout souvent en IPv6 en premier (c'est le cas sous Windows, où `ping relais.local` renvoie une adresse IPv6). Au démarrage, `lancer.sh` affiche à la fois l'URL par IP et l'URL par nom.
+- Le nom d'hôte du Pi change aussi pour SSH et le reste du système (`ssh raspberry@relais.local`).
+- Sous Windows, la résolution `.local` est intégrée (Windows 10 et suivants) ; testez avec `ping relais.local`. Si le nom ne se résout pas (mDNS bloqué par un pare-feu ou le routeur), utilisez l'IP.
+- Certains navigateurs transforment `relais.local` en recherche : tapez l'adresse complète avec `https://`.
+- Le certificat est généré pour `relais.local`, le nom d'hôte, `localhost` et l'IP du Pi au moment de la génération ; il est **régénéré automatiquement** si le nom d'hôte ou l'IP changent (le navigateur redemandera alors d'accepter l'exception).
+
 ## Fonctionnement technique
 
-`relay.py` est un serveur HTTP multi-thread (`ThreadingHTTPServer`) qui sert une page unique (HTML/CSS/JS intégrés) et une petite interface. La page est servie sans jeton ; toutes les autres routes exigent le jeton, en en-tête `X-Token` ou en paramètre `?t=`.
+`relay.py` est un serveur HTTP multi-thread (`ThreadingHTTPServer`) qui sert une page unique (HTML/CSS/JS intégrés) et une petite interface. Si un jeton est défini (voir « Options »), la page est servie sans jeton et toutes les autres routes l'exigent, en en-tête `X-Token` ou en paramètre `?t=` ; sinon aucune route n'en demande.
 
 | Route | Rôle |
 |---|---|
@@ -70,16 +90,20 @@ La page construit l'arborescence côté navigateur à partir de la liste à plat
 
 | Option | Exemple | Effet |
 |---|---|---|
-| Port | `PORT=8443 ./lancer.sh` | Autre port (par défaut **443**). Les ports < 1024 demandent `sudo` (géré par le script). |
-| Jeton fixe | `RELAY_TOKEN=monjeton ./lancer.sh` | URL identique à chaque démarrage (sinon le jeton change à chaque lancement). |
+| Port | `PORT=8443 ./lancer.sh` | Autre port (par défaut **443**). Les ports < 1024 demandent `sudo` (géré par le script). L'adresse contient alors le port (`https://relais.local:8443/`). |
+| Jeton | `RELAY_TOKEN=monjeton ./lancer.sh` | **Par défaut, aucun jeton.** Cette option exige un jeton : l'adresse devient `https://relais.local/?t=monjeton`. |
+| HTTP simple | `PORT=80 HTTPS=0 ./lancer.sh` | Désactive HTTPS (pas de certificat, pas d'avertissement, mais trafic en clair). Adresse : `http://relais.local/`. |
 | Lancement manuel | `python3 relay.py 8443 /chemin/dossier` | Port et dossier de stockage au choix, sans `lancer.sh`. |
 
-> Le port 443 a été choisi parce qu'il est autorisé en sortie sur le PC d'entreprise concerné. Sur un autre réseau, n'importe quel port libre convient.
+> Le port 443 a été choisi parce qu'il est autorisé en sortie sur le PC d'entreprise concerné ; le port 80 (redirection) l'est aussi. Sur un autre réseau, n'importe quel port libre convient.
+>
+> Le certificat est généré avec la commande `openssl` (présente par défaut sur Raspberry Pi OS). Sans elle, lancez avec `HTTPS=0`.
 
 ## Sécurité
 
-- L'accès est protégé **uniquement par le jeton** de l'URL : partagez-la seulement avec les appareils concernés, et choisissez un jeton difficile à deviner si vous le fixez.
-- Le trafic est du **HTTP en clair** (pas de chiffrement) : n'utilisez le serveur que sur un réseau de confiance.
+- **Par défaut, aucun jeton** : n'importe quel appareil qui atteint le Pi (invités, objets connectés, PC infecté) peut lire, envoyer et supprimer des fichiers, et une page web malveillante ouverte dans un navigateur du réseau peut envoyer des requêtes au relais. Un nom prévisible comme `relais.local` facilite ces tentatives. Réservez ce mode à un réseau de confiance ; sur un Wi-Fi partagé, lancez avec `RELAY_TOKEN=...` (protection légère : seul celui qui connaît l'adresse complète peut agir).
+- Le trafic est **chiffré en HTTPS**, mais avec un certificat auto-signé : le chiffrement protège contre l'écoute du réseau, pas contre un appareil qui se ferait passer pour le relais (acceptez l'avertissement seulement sur votre propre réseau). Avec `HTTPS=0`, le trafic est en clair.
+- La clé privée du certificat est dans `cert/key.pem` (droits 600, non versionnée) : ne la partagez pas.
 - Les noms de fichiers sont filtrés : `..`, les chemins absolus et les noms cachés (commençant par `.`) sont refusés ; rien ne peut être écrit ou supprimé hors de `shared/`.
 - Lancé via `sudo` (port 443), le serveur **abandonne les droits root** juste après l'ouverture du port.
 - Un fichier envoyé sous un nom déjà présent **remplace** l'ancien sans avertissement.
@@ -97,9 +121,12 @@ La page construit l'arborescence côté navigateur à partir de la liste à plat
 
 | Symptôme | Cause probable / action |
 |---|---|
-| `Address already in use` au lancement | Le port est déjà pris (ancien serveur oublié). `sudo ss -ltnp \| grep ':443'` puis `sudo kill <pid>`, ou `pkill -f http.server`. |
-| La page ne s'ouvre pas depuis un appareil | Vérifiez l'URL complète (avec `?t=…`), `http://`, et que `./lancer.sh` est actif. Test réseau Windows : `Test-NetConnection IP -Port 443`. |
-| Bannière rouge « ⚠ Jeton invalide ou absent » (la zone de dépôt disparaît) | L'URL n'a pas le bon `?t=…`, ou le serveur a été relancé et le jeton a changé. Utilisez l'URL affichée par `./lancer.sh`, ou fixez `RELAY_TOKEN`. Un téléchargement direct avec un mauvais jeton affiche une page « ⚠ Jeton invalide ». |
+| `Address already in use` au lancement | Le port est déjà pris (ancien serveur oublié). `sudo ss -ltnp \| grep ':443'` puis `sudo kill <pid>`, ou `pkill -f http.server`. Si seul le port 80 est pris, le relais démarre quand même, sans la redirection HTTP. |
+| La page ne s'ouvre pas depuis un appareil | Vérifiez l'adresse (`https://`, et `?t=…` si un jeton est défini) et que `./lancer.sh` est actif. Test réseau Windows : `Test-NetConnection IP -Port 443` (utilisez l'IP : cette commande ne résout pas toujours les noms `.local`). |
+| Firefox : `SSL_ERROR_RX_RECORD_TOO_LONG` | Le navigateur parle HTTPS à un serveur en HTTP, ou l'inverse : le serveur a été lancé avec `HTTPS=0`, ou vous avez tapé `https://` sur un serveur HTTP. Utilisez l'adresse affichée par `./lancer.sh`. |
+| Avertissement « Connexion non sécurisée » / « Votre connexion n'est pas privée » | Normal avec un certificat auto-signé : acceptez l'exception (voir « Démarrer et arrêter »). Il réapparaît si le nom d'hôte ou l'IP du Pi change (le certificat est régénéré). |
+| Impossible de générer le certificat | `openssl` est absent ou en erreur : installez-le (`sudo apt install openssl`) ou lancez avec `HTTPS=0`. |
+| Bannière rouge « ⚠ Jeton invalide ou absent » (la zone de dépôt disparaît) | Un jeton est défini (`RELAY_TOKEN`) et l'adresse n'a pas le bon `?t=…`. Utilisez l'adresse affichée par `./lancer.sh`. Un téléchargement direct avec un mauvais jeton affiche une page « ⚠ Jeton invalide ». Sans `RELAY_TOKEN`, cette bannière n'apparaît pas. |
 | Bannière rouge « ⚠ Serveur injoignable » | Le serveur est arrêté ou le réseau est coupé. Relancez `./lancer.sh` ; la bannière disparaît toute seule quand la connexion revient. |
 | « Échec de la suppression (500) » | Fichier appartenant à root (créé avant le correctif des droits) : `sudo chown -R $USER: shared`. |
 | L'affichage ne correspond pas à la dernière version (icônes, boutons manquants) | Le navigateur garde l'ancienne page en cache après une mise à jour de `relay.py` : relancez `./lancer.sh`, puis rechargez avec Ctrl+F5. |

@@ -7,9 +7,14 @@
 Ouvrez ensuite l'URL affichée (elle contient un jeton secret) depuis chaque appareil.
 Les fichiers sont stockés dans le dossier ./shared (arborescence conservée).
 
-Variables d'environnement : RELAY_TOKEN fixe le jeton (URL stable d'un lancement à l'autre).
+Variables d'environnement :
+    RELAY_TOKEN=secret   exige ce jeton (URL en ?t=secret) ; sans cette variable, AUCUN jeton (réseau de confiance)
+    HTTPS=0              HTTP simple au lieu de HTTPS (par défaut : HTTPS, certificat auto-signé généré dans ./cert)
 
-Interface HTTP (tout, sauf "/", exige le jeton : en-tête X-Token ou paramètre ?t=) :
+Sur le port 443 (HTTPS) ou 80 (HTTP), le port n'apparaît pas dans l'URL. En HTTPS sur le port 443, un second
+serveur sur le port 80 redirige vers HTTPS (pour que "relais.local" tapé seul fonctionne).
+
+Interface HTTP (si un jeton est défini, tout sauf "/" l'exige : en-tête X-Token ou paramètre ?t=) :
     GET  /                 page web (HTML/CSS/JS intégrés dans PAGE)
     GET  /list             JSON [{"name": "dossier/fichier.ext", "size": octets}, ...]
     GET  /f/<chemin>       télécharge un fichier
@@ -21,13 +26,16 @@ Sécurité : les chemins sont normalisés par safe() (pas de "..", ni de nom cac
 les liens symboliques ne sont pas suivis à la suppression ; sous sudo, les droits root sont abandonnés
 après l'ouverture du port (drop_privileges).
 """
-import json, os, secrets, shutil, socket, sys, zipfile
+import json, os, re, secrets, shutil, socket, ssl, subprocess, sys, threading, zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import quote, unquote, urlparse
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 443
 ROOT = os.path.abspath(sys.argv[2] if len(sys.argv) > 2 else os.path.join(os.path.dirname(__file__), "shared"))
-TOKEN = os.environ.get("RELAY_TOKEN") or secrets.token_urlsafe(9)   # RELAY_TOKEN fixe permet une URL stable
+TOKEN = os.environ.get("RELAY_TOKEN", "")                  # défini => jeton exigé ; vide ou "off" => aucun jeton
+AUTH = TOKEN.lower() not in ("", "off")
+USE_TLS = (os.environ.get("HTTPS") or "1").lower() not in ("0", "off", "non", "false")   # HTTPS=0 => HTTP simple
+CERT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cert")
 os.makedirs(ROOT, exist_ok=True)
 
 PAGE = """<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -171,10 +179,13 @@ def prune(d):
 
 
 class H(BaseHTTPRequestHandler):
+    timeout = 120   # secondes d'inactivité par opération réseau
     def log_message(self, fmt, *a):
         sys.stderr.write("%s %s\n" % (self.client_address[0], fmt % a))
 
     def ok(self):
+        if not AUTH:
+            return True
         q = urlparse(self.path).query
         return secrets.compare_digest(self.headers.get("X-Token", ""), TOKEN) or ("t=" + TOKEN) in q.split("&")
 
@@ -290,6 +301,84 @@ def lan_ip():
         s.close()
 
 
+def ensure_cert():
+    """Certificat auto-signé (openssl), régénéré si le nom d'hôte ou l'IP ont changé."""
+    host = socket.gethostname()
+    sans = ["DNS:localhost", "DNS:%s.local" % host, "DNS:%s" % host, "IP:127.0.0.1"]
+    ip = lan_ip()
+    if re.fullmatch(r"\d+\.\d+\.\d+\.\d+", ip):
+        sans.append("IP:" + ip)
+    want = ",".join(sans)
+    crt, key, meta = (os.path.join(CERT_DIR, n) for n in ("cert.pem", "key.pem", "san.txt"))
+    if all(os.path.exists(f) for f in (crt, key, meta)) and open(meta).read() == want:
+        return crt, key
+    os.makedirs(CERT_DIR, exist_ok=True)
+    try:
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", crt,
+                        "-days", "3650", "-subj", "/CN=%s.local" % host, "-addext", "subjectAltName=" + want],
+                       check=True, capture_output=True)
+    except (OSError, subprocess.CalledProcessError) as e:
+        raise SystemExit("Impossible de générer le certificat (openssl requis) : %s\n"
+                         "Relancez avec HTTPS=0 pour du HTTP simple." % (getattr(e, "stderr", b"") or e))
+    os.chmod(key, 0o600)
+    open(meta, "w").write(want)
+    uid = os.environ.get("SUDO_UID")
+    if os.geteuid() == 0 and uid:
+        for f in (CERT_DIR, crt, key, meta):
+            os.chown(f, int(uid), int(os.environ.get("SUDO_GID", uid)))
+    return crt, key
+
+
+class Redirect(BaseHTTPRequestHandler):
+    """Port 80 : redirige vers la même adresse en HTTPS."""
+    def log_message(self, *a):
+        pass
+
+    def go(self):
+        host = self.headers.get("Host", "")
+        host = host[:host.index("]") + 1] if host.startswith("[") else host.split(":")[0]
+        if not re.fullmatch(r"[A-Za-z0-9.\-\[\]:]+", host):
+            host = socket.gethostname() + ".local"
+        path = self.path if self.path.startswith("/") else "/"
+        self.send_response(302)
+        self.send_header("Location", "https://" + host + path)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    do_GET = do_HEAD = do_POST = go
+
+
+def start_redirect(port=80):
+    try:
+        r = DualStackServer(("::", port), Redirect)
+    except OSError:
+        try:
+            r = ThreadingHTTPServer(("0.0.0.0", port), Redirect)
+        except OSError as e:
+            print("Redirection HTTP -> HTTPS indisponible sur le port %d (%s)" % (port, e.strerror))
+            return None
+    threading.Thread(target=r.serve_forever, daemon=True).start()
+    return r
+
+
+class DualStackServer(ThreadingHTTPServer):
+    """Écoute en IPv4 ET IPv6 sur le même port (relais.local se résout souvent en IPv6 en premier)."""
+    address_family = socket.AF_INET6
+
+    def server_bind(self):
+        self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        super().server_bind()
+
+
+def make_server():
+    try:
+        return DualStackServer(("::", PORT), H)
+    except OSError as e:
+        if e.errno == 98:   # port déjà utilisé : inutile de réessayer en IPv4
+            raise
+        return ThreadingHTTPServer(("0.0.0.0", PORT), H)   # IPv6 indisponible sur cette machine
+
+
 def drop_privileges():
     """Lancé via sudo (port < 1024) : une fois le port ouvert, repasse sous l'utilisateur d'origine
     pour que les fichiers reçus lui appartiennent (suppression/déplacement sans sudo)."""
@@ -307,10 +396,27 @@ def drop_privileges():
 
 
 if __name__ == "__main__":
-    srv = ThreadingHTTPServer(("0.0.0.0", PORT), H)
+    srv = make_server()
+    if USE_TLS:
+        crt, key = ensure_cert()
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(crt, key)
+        # poignée de main dans le thread de la connexion (et non dans la boucle d'accueil)
+        srv.socket = ctx.wrap_socket(srv.socket, server_side=True, do_handshake_on_connect=False)
+    redirect = start_redirect(80) if USE_TLS and PORT == 443 else None
     drop_privileges()
     print("Dossier :", ROOT)
-    print("Ouvrez depuis chaque appareil :\n   http://%s:%d/?t=%s" % (lan_ip(), PORT, TOKEN))
+    scheme = "https" if USE_TLS else "http"
+    suffix = "" if PORT == (443 if USE_TLS else 80) else ":%d" % PORT
+    q = "?t=" + TOKEN if AUTH else ""
+    print("Ouvrez depuis chaque appareil :\n   %s://%s.local%s/%s" % (scheme, socket.gethostname(), suffix, q))
+    print("ou par l'adresse IP :\n   %s://%s%s/%s" % (scheme, lan_ip(), suffix, q))
+    if USE_TLS:
+        print("Certificat auto-signé : le navigateur affiche un avertissement la première fois (à accepter).")
+        if redirect:
+            print("Le port 80 redirige vers HTTPS (http://%s.local fonctionne aussi)." % socket.gethostname())
+    if not AUTH:
+        print("Aucun jeton : toute personne du réseau peut lire, envoyer et supprimer des fichiers (RELAY_TOKEN=... pour en exiger un).")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

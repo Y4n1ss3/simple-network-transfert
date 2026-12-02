@@ -3,3 +3,4 @@ shared/
 relay.log
 __pycache__/
 *.pyc
+cert/
