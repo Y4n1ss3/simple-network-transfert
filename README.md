@@ -12,7 +12,7 @@ Pensé pour un Raspberry Pi qui sert de point d'échange entre plusieurs apparei
 | `relay.py` | Serveur HTTPS + page web intégrée. |
 | `lancer.sh` | Démarre / arrête le serveur en arrière-plan. |
 | `shared/` | Dossier où sont stockés les fichiers reçus. |
-| `cert/` | Certificat auto-signé et clé privée, générés au premier lancement (non versionnés). |
+| `cert/` | Autorité de certification locale, certificat du serveur et clés privées, générés au premier lancement (non versionnés). |
 | `relay.log` | Journal du serveur (créé par `lancer.sh`). |
 
 ## Démarrer et arrêter
@@ -32,7 +32,7 @@ https://transfert.local/
 
 Ouvrez-la dans le navigateur de chaque appareil. Le port 443 étant celui d'HTTPS par défaut, il n'apparaît pas dans l'adresse. Un second serveur sur le port 80 redirige `http://transfert.local` vers HTTPS, donc taper simplement `transfert.local` fonctionne aussi.
 
-**Premier accès : avertissement du navigateur.** Le certificat est auto-signé (généré par le serveur, aucune autorité ne l'a signé), donc le navigateur affiche « Connexion non sécurisée ». C'est attendu : cliquez sur « Avancé » puis « Accepter le risque et continuer » (Firefox) ou « Continuer vers le site » (Chrome/Edge). Le trafic est bien chiffré ; l'avertissement signifie seulement que le navigateur ne peut pas vérifier l'identité du serveur.
+**Premier accès : avertissement du navigateur.** Le certificat est signé par une petite autorité de certification créée sur le Pi, que vos appareils ne connaissent pas encore. Installez-la une fois sur chacun (voir « Supprimer l'avertissement du certificat »), ou acceptez simplement l'exception. Avec une exception, la connexion est chiffrée mais le navigateur continue d'afficher « non sécurisé ».
 
 Raccourci facultatif pour taper `transfert` / `transfert stop` de partout :
 
@@ -40,10 +40,34 @@ Raccourci facultatif pour taper `transfert` / `transfert stop` de partout :
 echo "alias transfert='$HOME/Documents/Travail/uploadPeer/lancer.sh'" >> ~/.bashrc && source ~/.bashrc
 ```
 
+## Supprimer l'avertissement du certificat
+
+En bas de la page, la section « Supprimer l'avertissement » propose un bouton **Télécharger le certificat** et rappelle les étapes (un site ne peut pas installer un certificat lui-même). Téléchargez-le ainsi, ou via `https://transfert.local/ca.crt`, sur l'appareil (en acceptant l'avertissement cette fois-là), puis :
+
+- **Windows (Edge, Chrome)**, sans droits administrateur, dans une invite de commandes :
+  ```
+  certutil -user -addstore Root "%USERPROFILE%\Downloads\transfert-ca.crt"
+  ```
+  Windows demande confirmation et affiche une empreinte (SHA1). Elle doit être identique à celle donnée sur le Pi par `openssl x509 -in cert/ca.pem -noout -fingerprint -sha1`.
+- **Firefox** (Windows ou Linux) : Paramètres → Vie privée et sécurité → Certificats → Afficher les certificats → onglet **Autorités** (pas « Serveurs ») → Importer, puis cocher « identifier des sites web ». Supprimez l'exception éventuellement créée pour ce site dans l'onglet « Serveurs ». Firefox a son propre magasin de certificats.
+- **Chromium sur le Raspberry Pi** : inutile de télécharger quoi que ce soit, le certificat est dans `cert/ca.pem`. La commande `certutil` de Linux n'est pas celle de Windows ; elle vient du paquet `libnss3-tools` :
+  ```bash
+  sudo apt install libnss3-tools
+  certutil -d sql:$HOME/.pki/nssdb -A -t "C,," -n "Transfert" -i ~/Documents/Travail/uploadPeer/cert/ca.pem
+  certutil -d sql:$HOME/.pki/nssdb -L              # vérifie qu'il est dans la liste
+  certutil -d sql:$HOME/.pki/nssdb -D -n "Transfert"   # pour le retirer
+  ```
+- **Android / iOS** : installez le fichier comme certificat d'autorité dans les réglages de sécurité (sur iOS, activez ensuite la confiance dans Réglages → Général → Informations → Réglages de confiance des certificats).
+
+Redémarrez ensuite le navigateur. Sur un ordinateur d'entreprise, vérifiez que l'ajout d'un certificat est autorisé ; la stratégie du poste peut aussi l'interdire.
+
+L'autorité est limitée à `transfert`, `transfert.local`, `localhost` et aux adresses privées (`10.x`, `172.16-31.x`, `192.168.x`, `127.x`) : elle ne peut pas servir à imiter d'autres sites. Elle n'est recréée (et à réinstaller) que si le nom d'hôte change ou si `cert/` est supprimé. Pour la retirer de Windows : `certmgr.msc` → Autorités de certification racines de confiance.
+
 ## Utilisation de la page
 
 - **Envoyer** : glissez des fichiers **ou des dossiers** dans la zone en pointillés, ou cliquez pour choisir des fichiers, ou utilisez « Choisir un dossier… ». L'arborescence des dossiers est conservée.
 - **Parcourir** : la liste « Disponibles » affiche les dossiers, **repliés par défaut** ; cliquez sur un dossier pour le déplier ou le replier (les sous-dossiers fonctionnent de même). Les fichiers placés à la racine s'affichent sous les dossiers. L'état déplié/replié est conservé pendant l'actualisation automatique, mais pas au rechargement de la page.
+- **Texte partagé** : écrivez ou collez un texte dans la zone « Texte partagé ». Il est **envoyé automatiquement** moins d'une seconde après la dernière frappe, et seulement s'il a changé (Ctrl+Entrée l'envoie tout de suite) ; les autres appareils le reçoivent en 3 secondes environ. **Copier** le met dans le presse-papiers, **Effacer** le vide pour tout le monde. Le texte est gardé **uniquement en mémoire** par le serveur (aucun fichier) : il est effacé quand le serveur s'arrête ou redémarre. Il n'y a qu'un seul texte commun : si deux appareils écrivent en même temps, le dernier envoi l'emporte. Une saisie en cours n'est jamais écrasée par l'actualisation. Limite : **1 Go** ; au-delà de 2 Mo, le texte n'est plus affiché mais proposé en téléchargement. Un navigateur peine avec un champ de plusieurs dizaines de Mo : pour de gros contenus, déposez plutôt un fichier.
 - **Télécharger un fichier** : cliquez sur son nom.
 - **Télécharger un dossier** : bouton **⬇ ZIP** sur la ligne du dossier ; il contient tout son contenu, sous-dossiers compris. Le ZIP est généré à la volée (sans fichier temporaire, non compressé), donc un gros dossier démarre tout de suite, mais la taille totale n'est pas connue à l'avance : le navigateur n'affiche pas de pourcentage.
 - **Supprimer un fichier** : bouton 🗑 à droite du fichier (confirmation demandée, suppression définitive). Un dossier devenu vide est supprimé automatiquement.
@@ -63,13 +87,13 @@ sudo raspi-config nonint do_hostname transfert  # change le nom d'hôte (et /etc
 sudo systemctl restart avahi-daemon             # republie le nom sur le réseau
 ```
 
-Le relais est alors accessible sur `https://transfert.local/` (ajoutez `?t=…` si un jeton est défini).
+Le serveur est alors accessible sur `https://transfert.local/` (ajoutez `?t=…` si un jeton est défini).
 
 - Le serveur écoute en **IPv4 et IPv6** : un nom `.local` se résout souvent en IPv6 en premier (c'est le cas sous Windows, où `ping transfert.local` renvoie une adresse IPv6). Au démarrage, `lancer.sh` affiche à la fois l'URL par IP et l'URL par nom.
 - Le nom d'hôte du Pi change aussi pour SSH et le reste du système (`ssh raspberry@transfert.local`).
 - Sous Windows, la résolution `.local` est intégrée (Windows 10 et suivants) ; testez avec `ping transfert.local`. Si le nom ne se résout pas (mDNS bloqué par un pare-feu ou le routeur), utilisez l'IP.
 - Certains navigateurs transforment `transfert.local` en recherche : tapez l'adresse complète avec `https://`.
-- Le certificat est généré pour `transfert.local`, le nom d'hôte, `localhost` et l'IP du Pi au moment de la génération ; il est **régénéré automatiquement** si le nom d'hôte ou l'IP changent (le navigateur redemandera alors d'accepter l'exception).
+- Le certificat est généré pour `transfert.local`, le nom d'hôte, `localhost` et l'IP du Pi au moment de la génération ; il est **régénéré automatiquement** si le nom d'hôte ou l'IP changent (rien à réinstaller si seule l'IP change).
 
 ## Fonctionnement technique
 
@@ -78,6 +102,9 @@ Le relais est alors accessible sur `https://transfert.local/` (ajoutez `?t=…` 
 | Route | Rôle |
 |---|---|
 | `GET /` | La page web. |
+| `GET /ca.crt` | Certificat public de l'autorité locale (sans jeton). |
+| `GET /text` | Le texte partagé (réponse 304 si inchangé, grâce à `ETag` ; `?dl=1` le télécharge). |
+| `POST /text` | Remplace le texte partagé (1 Go maximum), gardé en mémoire. |
 | `GET /list` | Liste JSON `[{"name": "dossier/fichier.ext", "size": octets}]` de tous les fichiers. |
 | `GET /f/<chemin>` | Télécharge un fichier. |
 | `GET /zip/<dossier>` | Télécharge un dossier en ZIP (flux, sans compression ni fichier temporaire). |
@@ -91,7 +118,7 @@ La page construit l'arborescence côté navigateur à partir de la liste à plat
 | Option | Exemple | Effet |
 |---|---|---|
 | Port | `PORT=8443 ./lancer.sh` | Autre port (par défaut **443**). Les ports < 1024 demandent `sudo` (géré par le script). L'adresse contient alors le port (`https://transfert.local:8443/`). |
-| Jeton | `RELAY_TOKEN=monjeton ./lancer.sh` | **Par défaut, aucun jeton.** Cette option exige un jeton : l'adresse devient `https://transfert.local/?t=monjeton`. |
+| Jeton | `TRANSFERT_TOKEN=monjeton ./lancer.sh` | **Par défaut, aucun jeton.** Cette option exige un jeton : l'adresse devient `https://transfert.local/?t=monjeton`. |
 | HTTP simple | `PORT=80 HTTPS=0 ./lancer.sh` | Désactive HTTPS (pas de certificat, pas d'avertissement, mais trafic en clair). Adresse : `http://transfert.local/`. |
 | Lancement manuel | `python3 relay.py 8443 /chemin/dossier` | Port et dossier de stockage au choix, sans `lancer.sh`. |
 
@@ -101,9 +128,10 @@ La page construit l'arborescence côté navigateur à partir de la liste à plat
 
 ## Sécurité
 
-- **Par défaut, aucun jeton** : n'importe quel appareil qui atteint le Pi (invités, objets connectés, PC infecté) peut lire, envoyer et supprimer des fichiers, et une page web malveillante ouverte dans un navigateur du réseau peut envoyer des requêtes au relais. Un nom prévisible comme `transfert.local` facilite ces tentatives. Réservez ce mode à un réseau de confiance ; sur un Wi-Fi partagé, lancez avec `RELAY_TOKEN=...` (protection légère : seul celui qui connaît l'adresse complète peut agir).
-- Le trafic est **chiffré en HTTPS**, mais avec un certificat auto-signé : le chiffrement protège contre l'écoute du réseau, pas contre un appareil qui se ferait passer pour le relais (acceptez l'avertissement seulement sur votre propre réseau). Avec `HTTPS=0`, le trafic est en clair.
-- La clé privée du certificat est dans `cert/key.pem` (droits 600, non versionnée) : ne la partagez pas.
+- **Par défaut, aucun jeton** : n'importe quel appareil qui atteint le Pi (invités, objets connectés, PC infecté) peut lire, envoyer et supprimer des fichiers, et une page web malveillante ouverte dans un navigateur du réseau peut envoyer des requêtes au serveur. Un nom prévisible comme `transfert.local` facilite ces tentatives. Réservez ce mode à un réseau de confiance ; sur un Wi-Fi partagé, lancez avec `TRANSFERT_TOKEN=...` (protection légère : seul celui qui connaît l'adresse complète peut agir).
+- Le trafic est **chiffré en HTTPS**, avec une autorité locale : tant qu'elle n'est pas installée, rien ne garantit l'identité du serveur (acceptez l'avertissement seulement sur votre propre réseau). Avec `HTTPS=0`, le trafic est en clair.
+- Le texte partagé reste en mémoire sur le Pi jusqu'à l'arrêt du serveur, et il est lisible par tout appareil qui y accède : effacez un mot de passe après usage. Un texte très volumineux occupe d'autant la mémoire du Pi.
+- Les clés privées sont dans `cert/` (`ca.key`, `key.pem`, droits 600, non versionnées) : ne les partagez pas. Qui détient `ca.key` peut se faire passer pour le serveur auprès des appareils qui ont installé l'autorité.
 - Les noms de fichiers sont filtrés : `..`, les chemins absolus et les noms cachés (commençant par `.`) sont refusés ; rien ne peut être écrit ou supprimé hors de `shared/`.
 - Lancé via `sudo` (port 443), le serveur **abandonne les droits root** juste après l'ouverture du port.
 - Un fichier envoyé sous un nom déjà présent **remplace** l'ancien sans avertissement.
@@ -121,12 +149,14 @@ La page construit l'arborescence côté navigateur à partir de la liste à plat
 
 | Symptôme | Cause probable / action |
 |---|---|
-| `Address already in use` au lancement | Le port est déjà pris (ancien serveur oublié). `sudo ss -ltnp \| grep ':443'` puis `sudo kill <pid>`, ou `pkill -f http.server`. Si seul le port 80 est pris, le relais démarre quand même, sans la redirection HTTP. |
+| `Address already in use` au lancement | Le port est déjà pris (ancien serveur oublié). `sudo ss -ltnp \| grep ':443'` puis `sudo kill <pid>`, ou `pkill -f http.server`. Si seul le port 80 est pris, le serveur démarre quand même, sans la redirection HTTP. |
 | La page ne s'ouvre pas depuis un appareil | Vérifiez l'adresse (`https://`, et `?t=…` si un jeton est défini) et que `./lancer.sh` est actif. Test réseau Windows : `Test-NetConnection IP -Port 443` (utilisez l'IP : cette commande ne résout pas toujours les noms `.local`). |
 | Firefox : `SSL_ERROR_RX_RECORD_TOO_LONG` | Le navigateur parle HTTPS à un serveur en HTTP, ou l'inverse : le serveur a été lancé avec `HTTPS=0`, ou vous avez tapé `https://` sur un serveur HTTP. Utilisez l'adresse affichée par `./lancer.sh`. |
-| Avertissement « Connexion non sécurisée » / « Votre connexion n'est pas privée » | Normal avec un certificat auto-signé : acceptez l'exception (voir « Démarrer et arrêter »). Il réapparaît si le nom d'hôte ou l'IP du Pi change (le certificat est régénéré). |
+| Avertissement « Connexion non sécurisée » / « Votre connexion n'est pas privée » | L'autorité locale n'est pas installée sur l'appareil (voir « Supprimer l'avertissement du certificat »), le navigateur n'a pas été redémarré, ou vous utilisez une adresse absente du certificat (relancez le serveur après un changement d'IP). |
+| Chromium / Chrome / Edge : « Vérifiez votre connexion Internet » en téléchargeant le certificat | Cause probable : le navigateur refuse un téléchargement depuis un site dont il ne reconnaît pas encore le certificat. Utilisez le bouton **Télécharger le certificat** en bas de la page (après Ctrl+F5), ou Firefox ; sur le Pi, prenez directement `cert/ca.pem`. |
+| `certutil : commande introuvable` (Linux) | `sudo apt install libnss3-tools`. La syntaxe `certutil -user -addstore Root` ne vaut que sous Windows. |
 | Impossible de générer le certificat | `openssl` est absent ou en erreur : installez-le (`sudo apt install openssl`) ou lancez avec `HTTPS=0`. |
-| Bannière rouge « ⚠ Jeton invalide ou absent » (la zone de dépôt disparaît) | Un jeton est défini (`RELAY_TOKEN`) et l'adresse n'a pas le bon `?t=…`. Utilisez l'adresse affichée par `./lancer.sh`. Un téléchargement direct avec un mauvais jeton affiche une page « ⚠ Jeton invalide ». Sans `RELAY_TOKEN`, cette bannière n'apparaît pas. |
+| Bannière rouge « ⚠ Jeton invalide ou absent » (la zone de dépôt disparaît) | Un jeton est défini (`TRANSFERT_TOKEN`) et l'adresse n'a pas le bon `?t=…`. Utilisez l'adresse affichée par `./lancer.sh`. Un téléchargement direct avec un mauvais jeton affiche une page « ⚠ Jeton invalide ». Sans `TRANSFERT_TOKEN`, cette bannière n'apparaît pas. |
 | Bannière rouge « ⚠ Serveur injoignable » | Le serveur est arrêté ou le réseau est coupé. Relancez `./lancer.sh` ; la bannière disparaît toute seule quand la connexion revient. |
 | « Échec de la suppression (500) » | Fichier appartenant à root (créé avant le correctif des droits) : `sudo chown -R $USER: shared`. |
 | L'affichage ne correspond pas à la dernière version (icônes, boutons manquants) | Le navigateur garde l'ancienne page en cache après une mise à jour de `relay.py` : relancez `./lancer.sh`, puis rechargez avec Ctrl+F5. |
@@ -135,5 +165,4 @@ La page construit l'arborescence côté navigateur à partir de la liste à plat
 ## Pistes d'amélioration
 
 - Démarrage automatique au boot (service `systemd` avec jeton fixe).
-- HTTPS (certificat auto-signé) pour chiffrer le trafic.
 - Nettoyage automatique des anciens fichiers, limite d'espace disque.

@@ -8,7 +8,7 @@ Ouvrez ensuite l'URL affichée (elle contient un jeton secret) depuis chaque app
 Les fichiers sont stockés dans le dossier ./shared (arborescence conservée).
 
 Variables d'environnement :
-    RELAY_TOKEN=secret   exige ce jeton (URL en ?t=secret) ; sans cette variable, AUCUN jeton (réseau de confiance)
+    TRANSFERT_TOKEN=secret   exige ce jeton (URL en ?t=secret) ; sans cette variable, AUCUN jeton (réseau de confiance)
     HTTPS=0              HTTP simple au lieu de HTTPS (par défaut : HTTPS, certificat auto-signé généré dans ./cert)
 
 Sur le port 443 (HTTPS) ou 80 (HTTP), le port n'apparaît pas dans l'URL. En HTTPS sur le port 443, un second
@@ -16,6 +16,8 @@ serveur sur le port 80 redirige vers HTTPS (pour que "transfert.local" tapé seu
 
 Interface HTTP (si un jeton est défini, tout sauf "/" l'exige : en-tête X-Token ou paramètre ?t=) :
     GET  /                 page web (HTML/CSS/JS intégrés dans PAGE)
+    GET  /text             texte partagé (UTF-8, vide si aucun) ; ETag/If-None-Match => 304 ; ?dl=1 télécharge
+    POST /text             remplace le texte partagé (1 Go maximum), gardé en mémoire (perdu à l'arrêt)
     GET  /list             JSON [{"name": "dossier/fichier.ext", "size": octets}, ...]
     GET  /f/<chemin>       télécharge un fichier
     GET  /zip/<dossier>    télécharge un dossier en ZIP (flux, sans fichier temporaire ni compression)
@@ -26,16 +28,17 @@ Sécurité : les chemins sont normalisés par safe() (pas de "..", ni de nom cac
 les liens symboliques ne sont pas suivis à la suppression ; sous sudo, les droits root sont abandonnés
 après l'ouverture du port (drop_privileges).
 """
-import json, os, re, secrets, shutil, socket, ssl, subprocess, sys, threading, zipfile
+import ipaddress, itertools, json, os, re, secrets, shutil, socket, ssl, subprocess, sys, threading, zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import quote, unquote, urlparse
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 443
 ROOT = os.path.abspath(sys.argv[2] if len(sys.argv) > 2 else os.path.join(os.path.dirname(__file__), "shared"))
-TOKEN = os.environ.get("RELAY_TOKEN", "")                  # défini => jeton exigé ; vide ou "off" => aucun jeton
+TOKEN = os.environ.get("TRANSFERT_TOKEN") or os.environ.get("RELAY_TOKEN", "")                  # défini => jeton exigé ; vide ou "off" => aucun jeton
 AUTH = TOKEN.lower() not in ("", "off")
 USE_TLS = (os.environ.get("HTTPS") or "1").lower() not in ("0", "off", "non", "false")   # HTTPS=0 => HTTP simple
 CERT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cert")
+PRIVATE_NETS = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8")]
 os.makedirs(ROOT, exist_ok=True)
 
 PAGE = """<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -50,17 +53,32 @@ main{max-width:700px;margin:0 auto;padding:16px}
 .f{display:flex;gap:10px;align-items:center;padding:8px 0;border-top:1px solid var(--b)}
 .f span:first-child{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .m{color:var(--m);font-size:.85rem}a{color:var(--a)}progress{width:100px}
+textarea{box-sizing:border-box;width:100%;min-height:110px;resize:vertical;font:14px/1.45 ui-monospace,monospace;background:var(--c);color:var(--fg);border:1px solid var(--b);border-radius:8px;padding:10px}
+.bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.bar button,#bd{border:1px solid var(--b);background:var(--c);color:var(--fg);border-radius:6px;cursor:pointer;padding:5px 12px;font:inherit;font-size:.9rem}
 .err{background:#dc2626;color:#fff;padding:10px 14px;border-radius:8px;margin:10px 0}.err[hidden]{display:none}
 .tg{cursor:pointer;user-select:none}.dir{font-weight:500}
 .f button{border:1px solid var(--b);background:transparent;color:var(--fg);border-radius:6px;cursor:pointer;padding:3px 7px;line-height:1}
 .f button:hover{border-color:#dc2626;color:#dc2626}
 .ic{width:1.15em;height:1.15em;vertical-align:-.2em;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .f a{white-space:nowrap}.tg .ic{color:var(--m)}
+details{margin-top:28px;border-top:1px solid var(--b);padding-top:10px}summary{cursor:pointer}code{font-size:.85rem;overflow-wrap:anywhere}
+.btn{display:inline-block;border:1px solid var(--b);background:var(--c);border-radius:6px;padding:5px 12px;text-decoration:none}
 </style><main><h1>Dépôt de fichiers</h1><div id="err" class="err" hidden></div>
 <div id="ctl">
 <div id="drop">Glissez des fichiers ou des dossiers ici, ou cliquez pour choisir des fichiers</div><input id="p" type="file" multiple hidden>
-<p><button id="bd">Choisir un dossier…</button><input id="pd" type="file" webkitdirectory hidden></p></div>
-<div id="up"></div><h2>Disponibles</h2><div id="list"></div></main>
+<p><button id="bd">Choisir un dossier…</button><input id="pd" type="file" webkitdirectory hidden></p>
+<h2>Texte partagé</h2><textarea id="tx" placeholder="Écrivez ou collez un texte, un lien… il est partagé automatiquement" spellcheck="false"></textarea>
+<p id="txbig" hidden></p>
+<div class="bar"><button id="txcopy">Copier</button><button id="txclear">Effacer</button><span id="txs" class="m"></span></div></div>
+<div id="up"></div><h2>Disponibles</h2><div id="list"></div>
+<details id="cert" hidden><summary>Supprimer l'avertissement « non sécurisé »</summary>
+<p><a id="certdl" class="btn" href="/ca.crt" download="transfert-ca.crt">Télécharger le certificat</a></p>
+<p>Un site ne peut pas l'installer lui-même : après le téléchargement, faites-le une fois sur cet appareil.</p>
+<p><b>Firefox</b> : Paramètres → Vie privée et sécurité → Certificats → Afficher les certificats → onglet <b>Autorités</b> → Importer, choisissez le fichier, cochez « identifier des sites web », puis redémarrez Firefox.</p>
+<p><b>Edge / Chrome sous Windows</b> : dans une invite de commandes, puis redémarrez le navigateur :<br><code>certutil -user -addstore Root "%USERPROFILE%\\Downloads\\transfert-ca.crt"</code></p>
+<p class="m">Sur un ordinateur professionnel, vérifiez que vous avez le droit d'ajouter un certificat.</p></details>
+</main>
 <script>
 const T=new URLSearchParams(location.search).get('t')||'';
 const $=id=>document.getElementById(id);
@@ -114,6 +132,7 @@ async function refresh(){
   if(r.status==403){setErr(BAD);data=[];last='';$('list').replaceChildren();return}
   if(!r.ok){setErr('⚠ Erreur du serveur ('+r.status+').');return}
   setErr(null);
+  loadText().catch(()=>{});
   const txt=await r.text();if(txt===last)return;last=txt;data=JSON.parse(txt);draw()}
   catch(e){setErr("⚠ Serveur injoignable : vérifiez qu'il est démarré et que le réseau fonctionne.")}
 }
@@ -144,9 +163,71 @@ $('drop').ondrop=async e=>{e.preventDefault();$('drop').classList.remove('o');
   const ents=[...e.dataTransfer.items].map(i=>i.webkitGetAsEntry&&i.webkitGetAsEntry()).filter(Boolean); // à lire pendant l'évènement
   if(!ents.length){[...e.dataTransfer.files].forEach(f=>send(f));return}
   const out=[];for(const en of ents)await walk(en,out);out.forEach(([f,r])=>send(f,r))};
+const SHOW_MAX=2<<20,MAX=1<<30;   // affichage ≤ 2 Mo ; limite 1 Go
+let remote='',dirty=false,tag='',ver=0,timer=0,saving=false;   // remote : dernier texte connu du serveur (null si non affiché)
+const say=m=>{$('txs').textContent=m};
+function showBig(n){
+  const p=$('txbig');p.hidden=!n;p.replaceChildren();
+  if(n){const a=mk('a',null,'Télécharger le texte');a.href='/text'+q+'&dl=1';p.append('Texte volumineux ('+fmt(n)+'), non affiché. ',a)}
+}
+async function loadText(){
+  if(saving)return;
+  const v=ver,h={'X-Token':T};if(tag)h['If-None-Match']=tag;
+  const r=await fetch('/text',{headers:h,cache:'no-store'});
+  if(r.status==304||!r.ok)return;                         // 304 : rien de nouveau
+  const n=+r.headers.get('Content-Length'),et=r.headers.get('ETag')||'';
+  const big=n>SHOW_MAX;
+  if(big&&r.body)r.body.cancel();                         // ne pas charger un gros texte dans la page
+  const t=big?'':await r.text();
+  if(v!==ver||saving)return;                              // réponse périmée
+  tag=et;
+  if(dirty&&$('tx').value!==t){say('Modifié aussi sur un autre appareil : votre saisie le remplacera.');return}
+  remote=big?null:t;dirty=false;$('tx').value=t;showBig(big?n:0);say('')
+}
+async function saveText(){
+  clearTimeout(timer);
+  if(saving){timer=setTimeout(saveText,300);return}      // un envoi à la fois
+  const val=$('tx').value;
+  if(val===remote){dirty=false;tag='';say('');return}     // rien n'a changé : aucun envoi
+  saving=true;ver++;
+  const body=new Blob([val]);
+  if(body.size>MAX)say('Texte trop long (1 Go maximum)');
+  else try{
+    say('Envoi…');
+    const r=await fetch('/text',{method:'POST',headers:{'X-Token':T,'Content-Type':'text/plain; charset=utf-8'},body});
+    if(r.ok){remote=val;tag=r.headers.get('ETag')||'';dirty=$('tx').value!==val;showBig(0);say('Partagé ✓')}
+    else if(r.status==403)setErr(BAD);
+    else say(r.status==413?'Texte trop long (1 Go maximum)':'Erreur '+r.status)
+  }catch(e){say('Serveur injoignable : texte non partagé');timer=setTimeout(saveText,5000)}
+  saving=false;ver++
+}
+$('tx').oninput=()=>{
+  dirty=true;clearTimeout(timer);showBig(0);
+  say('Modification…');timer=setTimeout(saveText,800)
+};
+$('tx').onkeydown=e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();saveText()}};
+$('txcopy').onclick=async()=>{
+  try{await navigator.clipboard.writeText($('tx').value)}catch(e){$('tx').select();document.execCommand('copy')}
+  say('Copié ✓')};
+$('txclear').onclick=()=>{if(!$('tx').value&&!remote&&$('txbig').hidden)return;if(!confirm('Effacer le texte partagé pour tous les appareils ?'))return;$('tx').value='';dirty=true;saveText()};
+if(location.protocol==='https:')document.getElementById('cert').hidden=false;
+// Chromium refuse un téléchargement réseau tant que le certificat n'est pas reconnu : on passe par un Blob
+document.getElementById('certdl').onclick=async e=>{
+  e.preventDefault();
+  try{
+    const r=await fetch('/ca.crt');if(!r.ok)throw 0;
+    const a=document.createElement('a');a.href=URL.createObjectURL(await r.blob());a.download='transfert-ca.crt';
+    document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+  }catch(x){location.href='/ca.crt'}
+};
 refresh();setInterval(refresh,3000);
 </script></html>"""
 
+
+MAX_TEXT = 1 << 30                       # 1 Go
+BOOT = secrets.token_hex(4)              # distingue les versions d'un lancement à l'autre
+TEXT_SEQ = itertools.count(1)
+TEXT = ('"%s-0"' % BOOT, b"")            # texte partagé : (version, contenu), en mémoire uniquement
 
 DENIED = ("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
           "<title>Accès refusé</title><body style='font:16px/1.5 system-ui;max-width:600px;margin:3em auto;padding:0 1em'>"
@@ -201,10 +282,18 @@ class H(BaseHTTPRequestHandler):
 
     def do_GET(self):
         u = urlparse(self.path)
+        if u.path == "/ca.crt":                     # certificat public de l'autorité : sans jeton
+            ca = read_file(cert_file("ca.pem")) if USE_TLS else None
+            if ca is None:
+                return self.reply(404, b"introuvable")
+            return self.reply(200, ca.encode(), "application/x-x509-ca-cert",
+                              [("Content-Disposition", 'attachment; filename="%s-ca.crt"' % socket.gethostname())])
         if u.path == "/":
             return self.reply(200, PAGE.encode(), "text/html; charset=utf-8")
         if not self.ok():
             return self.reply(403, DENIED.encode(), "text/html; charset=utf-8")
+        if u.path == "/text":
+            return self.send_text("dl=1" in u.query.split("&"))
         if u.path == "/list":
             items = []
             for base, dirs, files in os.walk(ROOT):
@@ -249,10 +338,58 @@ class H(BaseHTTPRequestHandler):
             return
         self.reply(404, b"introuvable")
 
+    def send_text(self, download):
+        tag, data = TEXT                       # lecture cohérente : le contenu n'est jamais modifié sur place
+        if not download and self.headers.get("If-None-Match") == tag:
+            self.send_response(304)
+            self.send_header("ETag", tag)
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("ETag", tag)
+        self.send_header("Cache-Control", "no-store")
+        if download:
+            self.send_header("Content-Disposition", "attachment; filename=texte.txt")
+        self.end_headers()
+        view = memoryview(data)
+        try:
+            for i in range(0, len(view), 1 << 20):
+                self.wfile.write(view[i:i + (1 << 20)])
+        except (BrokenPipeError, ConnectionResetError, ssl.SSLError):
+            pass                                # la page abandonne la lecture des gros textes
+
+    def save_text(self):
+        global TEXT
+        try:
+            size = int(self.headers["Content-Length"])
+        except (TypeError, ValueError):
+            return self.reply(411, b"Content-Length requis")
+        if not 0 <= size <= MAX_TEXT:
+            left = min(max(size, 0), 16 << 20)      # vide la requête pour que le client reçoive la réponse
+            while left:
+                chunk = self.rfile.read(min(1 << 16, left))
+                if not chunk:
+                    break
+                left -= len(chunk)
+            return self.reply(413, b"texte trop long")
+        data = bytearray()
+        while len(data) < size:
+            chunk = self.rfile.read(min(1 << 20, size - len(data)))
+            if not chunk:
+                return self.reply(400, b"transfert interrompu")
+            data += chunk
+        tag = '"%s-%d"' % (BOOT, next(TEXT_SEQ))
+        TEXT = (tag, data)
+        self.reply(200, b"ok", extra=[("ETag", tag)])
+
     def do_POST(self):
         u = urlparse(self.path)
-        if u.path not in ("/up", "/del") or not self.ok():
+        if u.path not in ("/up", "/del", "/text") or not self.ok():
             return self.reply(403, b"refus")
+        if u.path == "/text":
+            return self.save_text()
         if u.path == "/del":
             p = safe(query_name(u.query))
             if not p or os.path.islink(p) or not os.path.exists(p):
@@ -301,30 +438,85 @@ def lan_ip():
         s.close()
 
 
-def ensure_cert():
-    """Certificat auto-signé (openssl), régénéré si le nom d'hôte ou l'IP ont changé."""
-    host = socket.gethostname()
-    sans = ["DNS:localhost", "DNS:%s.local" % host, "DNS:%s" % host, "IP:127.0.0.1"]
-    ip = lan_ip()
-    if re.fullmatch(r"\d+\.\d+\.\d+\.\d+", ip):
-        sans.append("IP:" + ip)
-    want = ",".join(sans)
-    crt, key, meta = (os.path.join(CERT_DIR, n) for n in ("cert.pem", "key.pem", "san.txt"))
-    if all(os.path.exists(f) for f in (crt, key, meta)) and open(meta).read() == want:
-        return crt, key
-    os.makedirs(CERT_DIR, exist_ok=True)
+def openssl(*args):
     try:
-        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", crt,
-                        "-days", "3650", "-subj", "/CN=%s.local" % host, "-addext", "subjectAltName=" + want],
-                       check=True, capture_output=True)
+        subprocess.run(["openssl"] + list(args), check=True, capture_output=True)
     except (OSError, subprocess.CalledProcessError) as e:
         raise SystemExit("Impossible de générer le certificat (openssl requis) : %s\n"
-                         "Relancez avec HTTPS=0 pour du HTTP simple." % (getattr(e, "stderr", b"") or e))
+                         "Relancez avec HTTPS=0 pour du HTTP simple."
+                         % ((getattr(e, "stderr", None) or b"").decode(errors="replace") or e))
+
+
+def cert_file(name):
+    return os.path.join(CERT_DIR, name)
+
+
+def read_file(path):
+    try:
+        with open(path) as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def write_file(path, data):
+    with open(path, "w") as f:
+        f.write(data)
+
+
+def ensure_ca(host):
+    """Autorité de certification locale, à installer une fois sur chaque appareil. Elle est limitée
+    (nameConstraints) au nom du Pi et aux adresses privées : elle ne peut pas imiter d'autres sites."""
+    crt, key, meta, cnf = (cert_file(n) for n in ("ca.pem", "ca.key", "ca.txt", "ca.cnf"))
+    if os.path.exists(crt) and os.path.exists(key) and read_file(meta) == host:
+        return crt, key, False
+    permitted = ["DNS:localhost", "DNS:%s" % host, "DNS:%s.local" % host]
+    permitted += ["IP:%s/%s" % (n.network_address, n.netmask) for n in PRIVATE_NETS]
+    write_file(cnf, "[req]\ndistinguished_name=dn\nprompt=no\nx509_extensions=ext\n"
+                    "[dn]\nCN=Transfert (%s) - autorite locale %s\n"
+                    "[ext]\nbasicConstraints=critical,CA:TRUE,pathlen:0\n"
+                    "keyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\n"
+                    "nameConstraints=critical,%s\n"
+                    % (host, secrets.token_hex(3), ",".join("permitted;" + p for p in permitted)))
+    openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", crt,
+            "-days", "3650", "-config", cnf)
     os.chmod(key, 0o600)
-    open(meta, "w").write(want)
+    write_file(meta, host)
+    return crt, key, True
+
+
+def ensure_cert():
+    """Certificat du serveur, signé par l'autorité locale ; régénéré si le nom d'hôte ou l'IP ont
+    changé, ou à l'approche de son expiration (sans rien réinstaller sur les appareils)."""
+    host = socket.gethostname()
+    sans = ["DNS:localhost", "DNS:%s.local" % host, "DNS:%s" % host, "IP:127.0.0.1"]
+    try:
+        ip = ipaddress.ip_address(lan_ip())
+        if any(ip in n for n in PRIVATE_NETS):
+            sans.append("IP:%s" % ip)
+    except ValueError:
+        pass
+    want = ",".join(sans)
+    os.makedirs(CERT_DIR, exist_ok=True)
+    ca, ca_key, new_ca = ensure_ca(host)
+    crt, key, meta, cnf, csr = (cert_file(n) for n in ("cert.pem", "key.pem", "san.txt", "cert.cnf", "cert.csr"))
+    fresh = (not new_ca and os.path.exists(crt) and os.path.exists(key) and read_file(meta) == want
+             and subprocess.run(["openssl", "x509", "-in", crt, "-noout", "-checkend", "2592000"],
+                                capture_output=True).returncode == 0)
+    if not fresh:
+        write_file(cnf, "[req]\ndistinguished_name=dn\nprompt=no\n[dn]\nCN=%s.local\n"
+                        "[ext]\nbasicConstraints=critical,CA:FALSE\n"
+                        "keyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n"
+                        "subjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid\nsubjectAltName=%s\n"
+                        % (host, want))
+        openssl("req", "-new", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", csr, "-config", cnf)
+        openssl("x509", "-req", "-in", csr, "-CA", ca, "-CAkey", ca_key, "-set_serial", "0x" + secrets.token_hex(16),
+                "-days", "825", "-extfile", cnf, "-extensions", "ext", "-out", crt)
+        os.chmod(key, 0o600)
+        write_file(meta, want)
     uid = os.environ.get("SUDO_UID")
     if os.geteuid() == 0 and uid:
-        for f in (CERT_DIR, crt, key, meta):
+        for f in [CERT_DIR] + [cert_file(n) for n in os.listdir(CERT_DIR)]:
             os.chown(f, int(uid), int(os.environ.get("SUDO_GID", uid)))
     return crt, key
 
@@ -412,11 +604,12 @@ if __name__ == "__main__":
     print("Ouvrez depuis chaque appareil :\n   %s://%s.local%s/%s" % (scheme, socket.gethostname(), suffix, q))
     print("ou par l'adresse IP :\n   %s://%s%s/%s" % (scheme, lan_ip(), suffix, q))
     if USE_TLS:
-        print("Certificat auto-signé : le navigateur affiche un avertissement la première fois (à accepter).")
+        print("Pour supprimer l'avertissement du navigateur, installez une fois sur chaque appareil :\n"
+              "   %s://%s.local%s/ca.crt" % (scheme, socket.gethostname(), suffix))
         if redirect:
             print("Le port 80 redirige vers HTTPS (http://%s.local fonctionne aussi)." % socket.gethostname())
     if not AUTH:
-        print("Aucun jeton : toute personne du réseau peut lire, envoyer et supprimer des fichiers (RELAY_TOKEN=... pour en exiger un).")
+        print("Aucun jeton : toute personne du réseau peut lire, envoyer et supprimer des fichiers (TRANSFERT_TOKEN=... pour en exiger un).")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
