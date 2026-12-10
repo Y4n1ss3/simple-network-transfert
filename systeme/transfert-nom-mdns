@@ -1,0 +1,10 @@
+#!/bin/sh
+# Si avahi s'annonce sous un autre nom que « <hôte>.local » (conflit de nom, p. ex. Ethernet + Wi-Fi
+# sur le même réseau), le redémarre pour reprendre le bon nom. Installé par systeme/installer.sh.
+want="$(hostname).local"
+name="$(busctl call org.freedesktop.Avahi / org.freedesktop.Avahi.Server GetHostNameFqdn 2>/dev/null | cut -d'"' -f2)"
+[ -z "$name" ] && exit 0
+if [ "$name" != "$want" ]; then
+  logger -t transfert-nom-mdns "nom annoncé $name au lieu de $want : redémarrage d'avahi"
+  systemctl restart avahi-daemon
+fi

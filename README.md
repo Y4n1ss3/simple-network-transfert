@@ -14,17 +14,21 @@ Pensé pour un Raspberry Pi qui sert de point d'échange entre plusieurs apparei
 | `shared/` | Dossier où sont stockés les fichiers reçus. |
 | `cert/` | Autorité de certification locale, certificat du serveur et clés privées, générés au premier lancement (non versionnés). |
 | `relay.log` | Journal du serveur (créé par `lancer.sh`). |
+| `systeme/` | Option : vérifie le nom `transfert.local` à chaque changement de réseau (voir « Dépannage »). |
 
 ## Démarrer et arrêter
 
 Sur le Raspberry Pi, depuis le dossier du projet :
 
 ```bash
-./lancer.sh          # démarre (ou redémarre) et affiche l'URL à ouvrir
+./lancer.sh          # démarre, affiche l'URL et ouvre le navigateur
+./lancer.sh restart  # redémarre
 ./lancer.sh stop     # arrête
 ```
 
-Le script affiche l'adresse à ouvrir :
+S'il tourne déjà, `./lancer.sh` ouvre seulement la page, sans rien interrompre ; il redémarre toutefois si l'IP du Pi a changé ou si une option (`TRANSFERT_TOKEN`, `HTTPS`) est donnée. Après une mise à jour du code, utilisez `restart` (le texte partagé est effacé et les transferts en cours sont coupés).
+
+Si le script est lancé depuis le bureau du Pi, la page s'ouvre dans le navigateur par défaut (pas en SSH sans affichage). Il affiche aussi l'adresse à ouvrir :
 
 ```
 https://transfert.local/
@@ -65,7 +69,7 @@ L'autorité est limitée à `transfert`, `transfert.local`, `localhost` et aux a
 
 ## Utilisation de la page
 
-- **Envoyer** : glissez des fichiers **ou des dossiers** dans la zone en pointillés, ou cliquez pour choisir des fichiers, ou utilisez « Choisir un dossier… ». L'arborescence des dossiers est conservée.
+- **Envoyer** : glissez des fichiers **ou des dossiers** n'importe où sur la page (un cadre bleu indique où déposer), ou cliquez pour choisir des fichiers, ou utilisez « Choisir un dossier… ». L'arborescence des dossiers est conservée.
 - **Parcourir** : la liste « Disponibles » affiche les dossiers, **repliés par défaut** ; cliquez sur un dossier pour le déplier ou le replier (les sous-dossiers fonctionnent de même). Les fichiers placés à la racine s'affichent sous les dossiers. L'état déplié/replié est conservé pendant l'actualisation automatique, mais pas au rechargement de la page.
 - **Texte partagé** : écrivez ou collez un texte dans la zone « Texte partagé ». Il est **envoyé automatiquement** moins d'une seconde après la dernière frappe, et seulement s'il a changé (Ctrl+Entrée l'envoie tout de suite) ; les autres appareils le reçoivent en 3 secondes environ. **Copier** le met dans le presse-papiers, **Effacer** le vide pour tout le monde. Le texte est gardé **uniquement en mémoire** par le serveur (aucun fichier) : il est effacé quand le serveur s'arrête ou redémarre. Il n'y a qu'un seul texte commun : si deux appareils écrivent en même temps, le dernier envoi l'emporte. Une saisie en cours n'est jamais écrasée par l'actualisation. Limite : **1 Go** ; au-delà de 2 Mo, le texte n'est plus affiché mais proposé en téléchargement. Un navigateur peine avec un champ de plusieurs dizaines de Mo : pour de gros contenus, déposez plutôt un fichier.
 - **Télécharger un fichier** : cliquez sur son nom.
@@ -150,6 +154,7 @@ La page construit l'arborescence côté navigateur à partir de la liste à plat
 | Symptôme | Cause probable / action |
 |---|---|
 | `Address already in use` au lancement | Le port est déjà pris (ancien serveur oublié). `sudo ss -ltnp \| grep ':443'` puis `sudo kill <pid>`, ou `pkill -f http.server`. Si seul le port 80 est pris, le serveur démarre quand même, sans la redirection HTTP. |
+| `transfert.local` introuvable, alors que l'adresse IP fonctionne | Le Pi s'annonce peut-être en `transfert-2.local` après un conflit de nom (observé avec Ethernet et Wi-Fi actifs sur le même réseau). Lancez `./lancer.sh`, qui le détecte et redémarre `avahi-daemon`. Pour que ce soit automatique à chaque changement de réseau, installez la vérification fournie : `./systeme/installer.sh` (retrait : `./systeme/installer.sh desinstaller`). |
 | La page ne s'ouvre pas depuis un appareil | Vérifiez l'adresse (`https://`, et `?t=…` si un jeton est défini) et que `./lancer.sh` est actif. Test réseau Windows : `Test-NetConnection IP -Port 443` (utilisez l'IP : cette commande ne résout pas toujours les noms `.local`). |
 | Firefox : `SSL_ERROR_RX_RECORD_TOO_LONG` | Le navigateur parle HTTPS à un serveur en HTTP, ou l'inverse : le serveur a été lancé avec `HTTPS=0`, ou vous avez tapé `https://` sur un serveur HTTP. Utilisez l'adresse affichée par `./lancer.sh`. |
 | Avertissement « Connexion non sécurisée » / « Votre connexion n'est pas privée » | L'autorité locale n'est pas installée sur l'appareil (voir « Supprimer l'avertissement du certificat »), le navigateur n'a pas été redémarré, ou vous utilisez une adresse absente du certificat (relancez le serveur après un changement d'IP). |
@@ -159,7 +164,7 @@ La page construit l'arborescence côté navigateur à partir de la liste à plat
 | Bannière rouge « ⚠ Jeton invalide ou absent » (la zone de dépôt disparaît) | Un jeton est défini (`TRANSFERT_TOKEN`) et l'adresse n'a pas le bon `?t=…`. Utilisez l'adresse affichée par `./lancer.sh`. Un téléchargement direct avec un mauvais jeton affiche une page « ⚠ Jeton invalide ». Sans `TRANSFERT_TOKEN`, cette bannière n'apparaît pas. |
 | Bannière rouge « ⚠ Serveur injoignable » | Le serveur est arrêté ou le réseau est coupé. Relancez `./lancer.sh` ; la bannière disparaît toute seule quand la connexion revient. |
 | « Échec de la suppression (500) » | Fichier appartenant à root (créé avant le correctif des droits) : `sudo chown -R $USER: shared`. |
-| L'affichage ne correspond pas à la dernière version (icônes, boutons manquants) | Le navigateur garde l'ancienne page en cache après une mise à jour de `relay.py` : relancez `./lancer.sh`, puis rechargez avec Ctrl+F5. |
+| L'affichage ne correspond pas à la dernière version (icônes, boutons manquants) | Le navigateur garde l'ancienne page en cache après une mise à jour de `relay.py` : lancez `./lancer.sh restart`, puis rechargez avec Ctrl+F5. |
 | `erreur réseau` lors de l'envoi | Connexion coupée, ou fichier illisible côté navigateur. Réessayez ; consultez `relay.log`. |
 
 ## Pistes d'amélioration

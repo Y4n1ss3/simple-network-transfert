@@ -1,0 +1,7 @@
+#!/bin/sh
+# NetworkManager : à chaque connexion/déconnexion d'une interface, vérifie le nom mDNS 15 s plus tard
+# (le temps que le conflit éventuel se produise). Le dispatcher tue les scripts longs : on délègue à systemd.
+case "$2" in
+  up|down) systemd-run --quiet --no-block --on-active=15s --unit=transfert-nom-mdns /usr/local/sbin/transfert-nom-mdns ;;
+esac
+exit 0

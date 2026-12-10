@@ -50,6 +50,7 @@ body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,sans-
 main{max-width:700px;margin:0 auto;padding:16px}
 #drop{border:2px dashed var(--b);border-radius:12px;padding:30px;text-align:center;color:var(--m);cursor:pointer;background:var(--c)}
 #drop.o{border-color:var(--a);color:var(--a)}
+#ov{position:fixed;inset:0;z-index:9;display:flex;align-items:center;justify-content:center;pointer-events:none;background:color-mix(in srgb,var(--bg) 82%,transparent);border:4px dashed var(--a);color:var(--a);font-size:1.4rem;font-weight:600}#ov[hidden]{display:none}
 .f{display:flex;gap:10px;align-items:center;padding:8px 0;border-top:1px solid var(--b)}
 .f span:first-child{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .m{color:var(--m);font-size:.85rem}a{color:var(--a)}progress{width:100px}
@@ -66,12 +67,12 @@ details{margin-top:28px;border-top:1px solid var(--b);padding-top:10px}summary{c
 .btn{display:inline-block;border:1px solid var(--b);background:var(--c);border-radius:6px;padding:5px 12px;text-decoration:none}
 </style><main><h1>Dépôt de fichiers</h1><div id="err" class="err" hidden></div>
 <div id="ctl">
-<div id="drop">Glissez des fichiers ou des dossiers ici, ou cliquez pour choisir des fichiers</div><input id="p" type="file" multiple hidden>
+<div id="drop">Glissez des fichiers ou des dossiers n'importe où sur la page, ou cliquez ici pour choisir des fichiers</div><input id="p" type="file" multiple hidden>
 <p><button id="bd">Choisir un dossier…</button><input id="pd" type="file" webkitdirectory hidden></p>
 <h2>Texte partagé</h2><textarea id="tx" placeholder="Écrivez ou collez un texte, un lien… il est partagé automatiquement" spellcheck="false"></textarea>
 <p id="txbig" hidden></p>
 <div class="bar"><button id="txcopy">Copier</button><button id="txclear">Effacer</button><span id="txs" class="m"></span></div></div>
-<div id="up"></div><h2>Disponibles</h2><div id="list"></div>
+<div id="ov" hidden>Déposez pour envoyer</div><div id="up"></div><h2>Disponibles</h2><div id="list"></div>
 <details id="cert" hidden><summary>Supprimer l'avertissement « non sécurisé »</summary>
 <p><a id="certdl" class="btn" href="/ca.crt" download="transfert-ca.crt">Télécharger le certificat</a></p>
 <p>Un site ne peut pas l'installer lui-même : après le téléchargement, faites-le une fois sur cet appareil.</p>
@@ -157,12 +158,17 @@ async function walk(en,out){
 $('drop').onclick=()=>$('p').click();$('p').onchange=e=>{[...e.target.files].forEach(f=>send(f));e.target.value=''};
 $('bd').onclick=()=>$('pd').click();
 $('pd').onchange=e=>{[...e.target.files].forEach(f=>send(f,f.webkitRelativePath||f.name));e.target.value=''};
-$('drop').ondragover=e=>{e.preventDefault();$('drop').classList.add('o')};
-$('drop').ondragleave=()=>$('drop').classList.remove('o');
-$('drop').ondrop=async e=>{e.preventDefault();$('drop').classList.remove('o');
+// dépôt sur toute la page (seulement pour des fichiers : glisser du texte dans la zone de texte reste normal)
+let depth=0;
+const isFiles=e=>e.dataTransfer&&[...e.dataTransfer.types].includes('Files')&&!$('ctl').hidden;
+const hl=on=>{$('ov').hidden=!on;$('drop').classList.toggle('o',on)};
+document.addEventListener('dragenter',e=>{if(isFiles(e)){depth++;hl(true)}});
+document.addEventListener('dragleave',e=>{if(isFiles(e)&&--depth<=0){depth=0;hl(false)}});
+document.addEventListener('dragover',e=>{if(isFiles(e)){e.preventDefault();e.dataTransfer.dropEffect='copy'}});
+document.addEventListener('drop',async e=>{if(!isFiles(e))return;e.preventDefault();depth=0;hl(false);
   const ents=[...e.dataTransfer.items].map(i=>i.webkitGetAsEntry&&i.webkitGetAsEntry()).filter(Boolean); // à lire pendant l'évènement
   if(!ents.length){[...e.dataTransfer.files].forEach(f=>send(f));return}
-  const out=[];for(const en of ents)await walk(en,out);out.forEach(([f,r])=>send(f,r))};
+  const out=[];for(const en of ents)await walk(en,out);out.forEach(([f,r])=>send(f,r))});
 const SHOW_MAX=2<<20,MAX=1<<30;   // affichage ≤ 2 Mo ; limite 1 Go
 let remote='',dirty=false,tag='',ver=0,timer=0,saving=false;   // remote : dernier texte connu du serveur (null si non affiché)
 const say=m=>{$('txs').textContent=m};
