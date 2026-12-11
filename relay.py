@@ -18,7 +18,7 @@ Interface HTTP (si un jeton est défini, tout sauf "/" l'exige : en-tête X-Toke
     GET  /                 page web (HTML/CSS/JS intégrés dans PAGE)
     GET  /text             texte partagé (UTF-8, vide si aucun) ; ETag/If-None-Match => 304 ; ?dl=1 télécharge
     POST /text             remplace le texte partagé (1 Go maximum), gardé en mémoire (perdu à l'arrêt)
-    GET  /list             JSON [{"name": "dossier/fichier.ext", "size": octets}, ...]
+    GET  /list             JSON [{"name": "dossier/fichier.ext", "size": octets, "mtime": secondes}, ...]
     GET  /f/<chemin>       télécharge un fichier
     GET  /zip/<dossier>    télécharge un dossier en ZIP (flux, sans fichier temporaire ni compression)
     POST /up?name=<chemin> corps = contenu du fichier (Content-Length requis) ; crée les sous-dossiers
@@ -90,19 +90,26 @@ const open=new Set();let data=[],last='';
 const enc=p=>p.split('/').map(encodeURIComponent).join('/');
 const q='?t='+encodeURIComponent(T);
 function build(list){
-  const root={d:{},f:[],n:0,s:0};
-  for(const f of list){const p=f.name.split('/');let n=root;n.n++;n.s+=f.size;
-    for(const x of p.slice(0,-1)){n=n.d[x]=n.d[x]||{d:{},f:[],n:0,s:0};n.n++;n.s+=f.size}
-    n.f.push({base:p[p.length-1],name:f.name,size:f.size})}
+  const root={d:{},f:[],n:0,s:0,t:0};
+  for(const f of list){const p=f.name.split('/'),t=f.mtime||0;let n=root;n.n++;n.s+=f.size;n.t=Math.max(n.t,t);
+    for(const x of p.slice(0,-1)){n=n.d[x]=n.d[x]||{d:{},f:[],n:0,s:0,t:0};n.n++;n.s+=f.size;n.t=Math.max(n.t,t)}
+    n.f.push({base:p[p.length-1],name:f.name,size:f.size,t})}
   return root}
 const IC={trash:'<path d="M3 6h18M8 6V4h8v2m-9 0 1 14h8l1-14M10 11v6m4-6v6"/>',
  folder:'<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
  dl:'<path d="M12 4v11m-5-4 5 5 5-5M5 20h14"/>',right:'<path d="m9 6 6 6-6 6"/>',down:'<path d="m6 9 6 6 6-6"/>'};
 function ic(n){const w=document.createElement('span');w.innerHTML='<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">'+IC[n]+'</svg>';return w.firstChild}
 function mk(tag,cls,txt){const e=document.createElement(tag);if(cls)e.className=cls;if(txt!=null)e.textContent=txt;return e}
+function when(t){
+  if(!t)return'';const d=new Date(t*1000),now=new Date();
+  const hm=d.toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'});
+  if(d.toDateString()===now.toDateString())return hm;
+  return d.toLocaleDateString('fr-FR',{day:'numeric',month:'short',year:d.getFullYear()===now.getFullYear()?undefined:'numeric'})}
 function render(n,pre,depth,box){
-  for(const k of Object.keys(n.d).sort()){
-    const path=pre+k,c=n.d[k],o=open.has(path);
+  const items=[...Object.keys(n.d).map(k=>({k,t:n.d[k].t})),...n.f.map(f=>({f,t:f.t}))]
+    .sort((a,b)=>b.t-a.t||(a.k??a.f.base).localeCompare(b.k??b.f.base));
+  for(const it of items){if(it.f){file(it.f,depth,box);continue}
+    const k=it.k,path=pre+k,c=n.d[k],o=open.has(path);
     const d=mk('div','f dir');d.style.paddingLeft=depth*20+'px';
     const t=mk('span','tg');t.append(ic(o?'down':'right'),' ',ic('folder'),' '+k);
     t.onclick=()=>{o?open.delete(path):open.add(path);draw()};
@@ -112,9 +119,10 @@ function render(n,pre,depth,box){
       const r=await fetch('/del?name='+encodeURIComponent(path),{method:'POST',headers:{'X-Token':T}});
       if(r.status==403)setErr(BAD);else if(!r.ok)alert('Échec de la suppression ('+r.status+')');
       for(const k of [...open])if(k===path||k.startsWith(path+'/'))open.delete(k);last='';refresh()};
-    d.append(t,mk('span','m',c.n+' fichier'+(c.n>1?'s':'')+' · '+fmt(c.s)),z,del);box.append(d);
+    d.append(t,mk('span','m',c.n+' fichier'+(c.n>1?'s':'')+' · '+fmt(c.s)+(c.t?' · '+when(c.t):'')),z,del);box.append(d);
     if(o)render(c,path+'/',depth+1,box)}
-  for(const f of n.f.sort((a,b)=>a.base.localeCompare(b.base))){
+}
+function file(f,depth,box){{
     const d=mk('div','f');d.style.paddingLeft=depth*20+'px';
     const a=mk('a',null,f.base);a.href='/f/'+enc(f.name)+q;
     const sp=mk('span');sp.append(a);
@@ -122,7 +130,7 @@ function render(n,pre,depth,box){
     x.onclick=async()=>{if(!confirm('Supprimer « '+f.name+' » ?'))return;
       const r=await fetch('/del?name='+encodeURIComponent(f.name),{method:'POST',headers:{'X-Token':T}});
       if(r.status==403)setErr(BAD);else if(!r.ok)alert('Échec de la suppression ('+r.status+')');refresh()};
-    d.append(sp,mk('span','m',fmt(f.size)),x);box.append(d)}
+    d.append(sp,mk('span','m',fmt(f.size)+(f.t?' · '+when(f.t):'')),x);box.append(d)}
 }
 function draw(){
   const box=mk('div');
@@ -307,7 +315,12 @@ class H(BaseHTTPRequestHandler):
                 for n in sorted(files):
                     if not n.startswith("."):
                         fp = os.path.join(base, n)
-                        items.append({"name": os.path.relpath(fp, ROOT).replace(os.sep, "/"), "size": os.path.getsize(fp)})
+                        try:
+                            st = os.stat(fp)
+                        except OSError:          # supprimé pendant le parcours
+                            continue
+                        items.append({"name": os.path.relpath(fp, ROOT).replace(os.sep, "/"),
+                                      "size": st.st_size, "mtime": int(st.st_mtime)})
             return self.reply(200, json.dumps(items).encode(), "application/json")
         if u.path.startswith("/zip/"):
             d = safe(u.path[5:])

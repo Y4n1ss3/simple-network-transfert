@@ -70,7 +70,7 @@ L'autorité est limitée à `transfert`, `transfert.local`, `localhost` et aux a
 ## Utilisation de la page
 
 - **Envoyer** : glissez des fichiers **ou des dossiers** n'importe où sur la page (un cadre bleu indique où déposer), ou cliquez pour choisir des fichiers, ou utilisez « Choisir un dossier… ». L'arborescence des dossiers est conservée.
-- **Parcourir** : la liste « Disponibles » affiche les dossiers, **repliés par défaut** ; cliquez sur un dossier pour le déplier ou le replier (les sous-dossiers fonctionnent de même). Les fichiers placés à la racine s'affichent sous les dossiers. L'état déplié/replié est conservé pendant l'actualisation automatique, mais pas au rechargement de la page.
+- **Parcourir** : la liste « Disponibles » affiche les dossiers, **repliés par défaut** ; cliquez sur un dossier pour le déplier ou le replier (les sous-dossiers fonctionnent de même). Dossiers et fichiers sont triés **du plus récent au plus ancien** (date de dépôt ; pour un dossier, celle de son fichier le plus récent), et la date s'affiche à côté de la taille (l'heure si c'est aujourd'hui). L'état déplié/replié est conservé pendant l'actualisation automatique, mais pas au rechargement de la page.
 - **Texte partagé** : écrivez ou collez un texte dans la zone « Texte partagé ». Il est **envoyé automatiquement** moins d'une seconde après la dernière frappe, et seulement s'il a changé (Ctrl+Entrée l'envoie tout de suite) ; les autres appareils le reçoivent en 3 secondes environ. **Copier** le met dans le presse-papiers, **Effacer** le vide pour tout le monde. Le texte est gardé **uniquement en mémoire** par le serveur (aucun fichier) : il est effacé quand le serveur s'arrête ou redémarre. Il n'y a qu'un seul texte commun : si deux appareils écrivent en même temps, le dernier envoi l'emporte. Une saisie en cours n'est jamais écrasée par l'actualisation. Limite : **1 Go** ; au-delà de 2 Mo, le texte n'est plus affiché mais proposé en téléchargement. Un navigateur peine avec un champ de plusieurs dizaines de Mo : pour de gros contenus, déposez plutôt un fichier.
 - **Télécharger un fichier** : cliquez sur son nom.
 - **Télécharger un dossier** : bouton **⬇ ZIP** sur la ligne du dossier ; il contient tout son contenu, sous-dossiers compris. Le ZIP est généré à la volée (sans fichier temporaire, non compressé), donc un gros dossier démarre tout de suite, mais la taille totale n'est pas connue à l'avance : le navigateur n'affiche pas de pourcentage.
@@ -109,7 +109,7 @@ Le serveur est alors accessible sur `https://transfert.local/` (ajoutez `?t=…`
 | `GET /ca.crt` | Certificat public de l'autorité locale (sans jeton). |
 | `GET /text` | Le texte partagé (réponse 304 si inchangé, grâce à `ETag` ; `?dl=1` le télécharge). |
 | `POST /text` | Remplace le texte partagé (1 Go maximum), gardé en mémoire. |
-| `GET /list` | Liste JSON `[{"name": "dossier/fichier.ext", "size": octets}]` de tous les fichiers. |
+| `GET /list` | Liste JSON `[{"name": "dossier/fichier.ext", "size": octets, "mtime": secondes}]` de tous les fichiers. |
 | `GET /f/<chemin>` | Télécharge un fichier. |
 | `GET /zip/<dossier>` | Télécharge un dossier en ZIP (flux, sans compression ni fichier temporaire). |
 | `POST /up?name=<chemin>` | Reçoit un fichier (corps de la requête) ; crée les sous-dossiers nécessaires. Écrit d'abord dans un fichier temporaire `.nom.part`, renommé à la fin : un envoi interrompu ne laisse pas de fichier tronqué. |
